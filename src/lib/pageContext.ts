@@ -1,12 +1,13 @@
 import { formatYear, localDate } from "./config";
 import { getConversation } from "./conversations";
 import { db } from "./db";
+import { getStory, recentStories } from "./stories";
 
 /**
  * What the reader was looking at when they opened the ask panel, rebuilt on the server from
  * the database (not scraped from the DOM) so the agent sees the full text of the page.
  */
-export type PageFocus = { article?: number };
+export type PageFocus = { article?: number; story?: number };
 
 export type PageContext = {
   agent: "explainer" | "tutor";
@@ -50,14 +51,13 @@ export function buildPageContext(page: string, focus?: PageFocus): PageContext {
     if (bid && url.searchParams.get("tab") !== "pile") {
       ctx = briefContext(db.prepare("SELECT * FROM briefs WHERE id = ?").get(Number(bid)) as Brief | undefined, "Wire");
     } else {
-      const pile = db
-        .prepare("SELECT id, title, source, one_line, score FROM articles WHERE fetched_at > datetime('now', '-36 hours') ORDER BY (score IS NULL), score DESC LIMIT 40")
-        .all() as { id: number; title: string; source: string; one_line: string | null; score: number | null }[];
+      const topic = url.searchParams.get("topic");
+      const stories = recentStories(36).filter((s) => !topic || s.section === topic).slice(0, 60);
       ctx = {
         agent: "explainer",
-        label: "The pile",
-        context: `The reader is looking at "the pile": every article the desk read in the last 36 hours, ranked by relevance to them (score 0-10).\n\n${pile
-          .map((a) => `- [${a.score ?? "–"}] ${a.title} (${a.source})${a.one_line ? ` — ${a.one_line}` : ""}`)
+        label: topic ? `The pile: ${topic}` : "The pile",
+        context: `The reader is looking at "the pile": the last 36 hours of news, de-duplicated into stories (several outlets covering one event are one story), grouped by section and ranked by relevance to them (score 0-10)${topic ? `, filtered to the "${topic}" section` : ""}.\n\n${stories
+          .map((s) => `- [${s.score ?? "–"}] ${s.section} — ${s.headline} (${s.sources.length} source${s.sources.length === 1 ? "" : "s"})${s.summary ? `: ${s.summary}` : ""}`)
           .join("\n")}`,
       };
     }
@@ -116,6 +116,22 @@ export function buildPageContext(page: string, focus?: PageFocus): PageContext {
     if (a) {
       const t = db.prepare("SELECT title FROM articles WHERE id = ?").get(focus.article) as { title: string };
       ctx = { agent: "explainer", label: ctx.label, title: t.title, context: `The reader picked this story to dig into:\n${a}\n\n---\nFor reference, the page it came from:\n${ctx.context}` };
+    }
+  }
+  if (focus?.story) {
+    const st = getStory(focus.story);
+    if (st) {
+      const coverage = st.articles
+        .slice(0, 8)
+        .map((a) => articleContext(a.id))
+        .filter(Boolean)
+        .join("\n\n");
+      ctx = {
+        agent: "explainer",
+        label: ctx.label,
+        title: st.headline,
+        context: `The reader picked this story to dig into: "${st.headline}" (${st.section}).\n${st.summary ?? ""}\n\nCoverage from ${st.sources.length} outlet(s):\n\n${coverage}\n\n---\nFor reference, the page it came from:\n${ctx.context}`,
+      };
     }
   }
   return { ...ctx, context: ctx.context.slice(0, MAX) };

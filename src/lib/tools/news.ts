@@ -36,14 +36,20 @@ export const searchNews = deskTool(
 
 export const topCandidates = deskTool(
   "get_candidates",
-  "List today's highest-scored triaged articles (id, title, source, one-line summary, tags, score) not yet featured in an earlier brief today.",
+  "List today's top stories, one row per real-world event (several outlets covering the same event are merged): the best-scored article's id, title, source, one-line summary, tags and score, plus the story headline and how many articles/outlets cover it.",
   z.object({ hours: z.number().int().min(1).max(48).optional(), limit: z.number().int().min(5).max(40).optional() }),
   async ({ hours, limit }) =>
     db
       .prepare(
-        `SELECT id, title, source, one_line, tags, score FROM articles
-         WHERE triaged_at IS NOT NULL AND fetched_at > datetime('now', ?) AND score >= 5
-         ORDER BY score DESC, fetched_at DESC LIMIT ?`,
+        `WITH ranked AS (
+           SELECT a.id, a.title, a.source, a.one_line, a.tags, a.score, a.fetched_at, s.headline AS story,
+                  COUNT(*) OVER (PARTITION BY coalesce(a.story_id, -a.id)) AS coverage,
+                  ROW_NUMBER() OVER (PARTITION BY coalesce(a.story_id, -a.id) ORDER BY a.score DESC, a.fetched_at DESC) AS rn
+           FROM articles a LEFT JOIN stories s ON s.id = a.story_id
+           WHERE a.triaged_at IS NOT NULL AND a.fetched_at > datetime('now', ?) AND a.score >= 5
+         )
+         SELECT id, title, source, one_line, tags, score, story, coverage FROM ranked WHERE rn = 1
+         ORDER BY score DESC, coverage DESC, fetched_at DESC LIMIT ?`,
       )
       .all(`-${hours ?? 24} hours`, limit ?? 25),
 );

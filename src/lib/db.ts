@@ -11,6 +11,7 @@ function open(): Database.Database {
   db.pragma("journal_mode = WAL");
   db.pragma("busy_timeout = 5000");
   db.exec(SCHEMA);
+  migrate(db);
   return db;
 }
 
@@ -29,6 +30,16 @@ CREATE TABLE IF NOT EXISTS articles (
   triaged_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_articles_fetched ON articles(fetched_at);
+
+-- A story is one real-world event; several articles (from different feeds) can cover it.
+CREATE TABLE IF NOT EXISTS stories (
+  id INTEGER PRIMARY KEY,
+  headline TEXT NOT NULL,
+  summary TEXT,
+  section TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 
 CREATE TABLE IF NOT EXISTS briefs (
   id INTEGER PRIMARY KEY,
@@ -139,6 +150,13 @@ CREATE TABLE IF NOT EXISTS kv (
   value TEXT
 );
 `;
+
+/** Additive column changes for databases created before the column existed. */
+function migrate(db: Database.Database) {
+  const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
+  if (!cols("articles").includes("story_id")) db.exec("ALTER TABLE articles ADD COLUMN story_id INTEGER REFERENCES stories(id)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_articles_story ON articles(story_id)");
+}
 
 export const db: Database.Database = g.__deskDb ?? (g.__deskDb = open());
 

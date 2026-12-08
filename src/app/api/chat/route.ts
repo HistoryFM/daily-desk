@@ -39,7 +39,7 @@ export async function POST(req: Request) {
     createConversation({
       id,
       agent: ctx.agent,
-      source: focus?.article ? "dig-in" : "you",
+      source: focus?.article || focus?.story ? "dig-in" : "you",
       title: (ctx.title ?? titleFrom(messages)).slice(0, 80),
       context: `The reader opened this conversation from the "${ctx.label}" page of their desk (${page}). When a message starts with a quoted passage (lines beginning with ">"), the reader highlighted that passage on the page and is asking about it. Ground answers in the page, but go beyond it with tools when it's thin or may be out of date.\n\nThe page shows:\n\n${ctx.context}`,
     });

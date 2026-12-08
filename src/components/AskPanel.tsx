@@ -13,7 +13,7 @@ import { Message } from "./Chat";
 
 type Agent = "explainer" | "tutor";
 type PageInfo = { label: string; agent: Agent; suggestions: string[] };
-type Focus = { article?: number };
+type Focus = { article?: number; story?: number };
 type Pending = { text: string; focus?: Focus };
 
 type Thread = { id: string; page: string; agent: Agent; label: string; focus?: Focus };
@@ -71,7 +71,7 @@ export function AskProvider({ children }: { children: React.ReactNode }) {
 
   const freshThread = useCallback((focus?: Focus, label?: string): Thread => {
     const p = pageRef.current;
-    const t = { id: newId(), page: here(), agent: focus?.article ? "explainer" : p.agent, label: label ?? p.label, focus } satisfies Thread;
+    const t = { id: newId(), page: here(), agent: focus?.article || focus?.story ? "explainer" : p.agent, label: label ?? p.label, focus } satisfies Thread;
     setThread(t);
     setInitial([]);
     setHasMessages(false);
@@ -306,7 +306,7 @@ function ThreadView({
   const started = messages.length > 0;
   // Before the first message the thread follows whatever page you're on.
   const label = started || thread.focus ? thread.label : page.label;
-  const agent = started ? thread.agent : thread.focus?.article ? "explainer" : page.agent;
+  const agent = started ? thread.agent : thread.focus?.article || thread.focus?.story ? "explainer" : page.agent;
   const elsewhere = started && thread.page.split("#")[0] !== current;
 
   const send = useCallback(
