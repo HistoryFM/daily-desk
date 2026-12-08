@@ -1,3 +1,4 @@
+import * as Sentry from "@sentry/nextjs";
 import { config, localDate } from "./config";
 import { db, kvSet } from "./db";
 import { BudgetExceededError, spentToday } from "./llm";
@@ -84,7 +85,21 @@ function manualSlot(job: Job): string {
   return `manual-${new Date().toISOString()}`;
 }
 
-export async function runJob(job: Job, trigger: "schedule" | "catch-up" | "manual", slot = manualSlot(job)) {
+/**
+ * Runs a job as its own Sentry trace. Without this, scheduled runs inherit the context of the
+ * timer that started them (Next's "register instrumentation" span at boot), so their spans are
+ * either discarded with that unsampled trace or orphaned under a span that already ended.
+ */
+export function runJob(job: Job, trigger: "schedule" | "catch-up" | "manual", slot = manualSlot(job)) {
+  return Sentry.startNewTrace(() =>
+    Sentry.startSpan(
+      { name: `job ${job.name}`, op: "function.job", forceTransaction: true, attributes: { "desk.job": job.name, "desk.trigger": trigger, "desk.slot": slot } },
+      () => runJobInTrace(job, trigger, slot),
+    ),
+  );
+}
+
+async function runJobInTrace(job: Job, trigger: "schedule" | "catch-up" | "manual", slot: string) {
   if (running.has(job.name)) return { skipped: "already running" };
   running.add(job.name);
   const runId = Number(db.prepare("INSERT INTO job_runs(job, slot, trigger, status) VALUES (?,?,?, 'running')").run(job.name, slot, trigger).lastInsertRowid);
@@ -107,6 +122,8 @@ export async function runJob(job: Job, trigger: "schedule" | "catch-up" | "manua
     return { ok: true, result };
   } catch (err) {
     finish("error", { message: err instanceof Error ? err.message : String(err) });
+    Sentry.getActiveSpan()?.setStatus({ code: 2, message: "internal_error" });
+    if (!(err instanceof BudgetExceededError)) Sentry.captureException(err, { tags: { "desk.job": job.name, "desk.trigger": trigger } });
     console.error(`[desk] job ${job.name} failed:`, err instanceof BudgetExceededError ? err.message : err);
     return { ok: false, error: String(err) };
   } finally {
