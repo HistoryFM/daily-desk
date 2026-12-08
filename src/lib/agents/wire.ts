@@ -4,6 +4,7 @@ import { config, localDate } from "../config";
 import { db } from "../db";
 import { fetchAllFeeds } from "../feeds";
 import { parseJson, runAgent } from "../llm";
+import { log } from "../log";
 import { PROFILE } from "../profile";
 import { SECTIONS } from "../stories";
 import { previousBriefs, readArticle, searchNews, topCandidates } from "../tools/news";
@@ -133,7 +134,7 @@ export async function writeBrief(edition: "morning" | "evening") {
   db.prepare(
     "INSERT INTO briefs(date, edition, headline, markdown, article_ids) VALUES (?,?,?,?,?) ON CONFLICT(date, edition) DO UPDATE SET headline=excluded.headline, markdown=excluded.markdown, article_ids=excluded.article_ids, created_at=datetime('now')",
   ).run(date, edition, headline, markdown, JSON.stringify([...used]));
-  console.log(`[desk] ${edition} brief written: ${headline}`);
+  log.info("brief written", { "desk.edition": edition, "desk.headline": headline, "desk.words": markdown.split(/\s+/).length });
   if (config.notify) notify("The Daily Desk", headline);
   return { headline, words: markdown.split(/\s+/).length, steps: steps.length };
 }

@@ -1,4 +1,5 @@
 "use client";
+import * as Sentry from "@sentry/nextjs";
 import { coverSrc } from "@/lib/cover";
 import { useState, useTransition } from "react";
 import { searchManga, trackManga } from "@/app/actions";
@@ -22,6 +23,7 @@ export function MangaSearch() {
             try {
               setResults(await searchManga(q));
             } catch (e) {
+              Sentry.captureException(e, { tags: { "desk.ui": "manga-search" } });
               setErr(e instanceof Error ? e.message : "Search failed");
             }
           });

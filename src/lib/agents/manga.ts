@@ -1,3 +1,4 @@
+import { errorAttrs, log } from "../log";
 import { z } from "zod";
 import { config, localDate } from "../config";
 import { db } from "../db";
@@ -101,7 +102,7 @@ export async function checkShelf() {
       newChapters += await checkOne(s);
     } catch (err) {
       failed++;
-      console.error(`[desk] shelf check failed for ${s.title}:`, err instanceof Error ? err.message : err);
+      log.warn("shelf check failed for series", { "desk.series": s.title, "desk.source": s.source, ...errorAttrs(err) });
     }
   }
   return { series: all.length, newChapters, failed };

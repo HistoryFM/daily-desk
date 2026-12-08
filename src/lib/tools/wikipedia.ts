@@ -1,3 +1,4 @@
+import { RecoverableError } from "../errors";
 import { z } from "zod";
 import { config } from "../config";
 import { deskTool } from "../llm";
@@ -7,7 +8,7 @@ const API = "https://en.wikipedia.org/w/api.php";
 async function wiki(params: Record<string, string>) {
   const qs = new URLSearchParams({ format: "json", formatversion: "2", origin: "*", ...params });
   const res = await fetch(`${API}?${qs}`, { headers: { "User-Agent": config.userAgent }, signal: AbortSignal.timeout(12000) });
-  if (!res.ok) throw new Error(`Wikipedia API failed: HTTP ${res.status}`);
+  if (!res.ok) throw new RecoverableError(`Wikipedia API failed: HTTP ${res.status}`);
   return res.json();
 }
 
@@ -31,7 +32,7 @@ export const wikipediaPage = deskTool(
   async ({ title, focus }) => {
     const json = await wiki({ action: "query", prop: "extracts", explaintext: "1", redirects: "1", titles: title });
     const page = json.query?.pages?.[0];
-    if (!page || page.missing) throw new Error(`Wikipedia page not found: "${title}"`);
+    if (!page || page.missing) throw new RecoverableError(`Wikipedia page not found: "${title}"`);
     let text: string = page.extract ?? "";
     if (focus) {
       const i = text.toLowerCase().indexOf(focus.toLowerCase());

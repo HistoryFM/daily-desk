@@ -37,6 +37,17 @@ Defaults: `anthropic/claude-haiku-5.5` for bulk/automated work, `anthropic/claud
 
 ## Observability
 
-No monitoring SDK is installed. Job runs, errors and spend are visible on the System page and in `npm run service:logs` (lines prefixed `[desk]`). Agents already pass `telemetry.functionId` to the AI SDK, so an AI SDK-aware monitoring integration will name spans by agent once added. `CHAOS_RATE` (default 0) can make tool calls fail on purpose to exercise error paths.
+Job runs, errors and spend are on the System page and in `npm run service:logs`. Everything also goes to Sentry (`NEXT_PUBLIC_SENTRY_DSN` in `.env.local`; project `historyfm/daily-desk`):
+
+| Signal | What's sent |
+|---|---|
+| **Traces** | Every request and every job, at 100%. Each job run is its own trace (`job <name>`, op `function.job`) with its agent, tool and HTTP spans under it. |
+| **Agent traces** | AI SDK spans per agent (`invoke_agent <functionId>`), model calls and tool calls, with prompts, responses and tool I/O. Chat threads and multi-turn jobs set a conversation id, so they appear in Sentry's Agent Conversations view. |
+| **Errors** | Server errors (`onRequestError`), failed jobs (tagged `desk.job`), chat stream failures, and browser errors: unhandled ones, chat failures shown in the Ask panel, and the page error boundary. Expected tool failures (a site's 403, a missing Wikipedia page, a timeout) are **not** issues: they show as failed tool spans and warning logs. |
+| **Logs** | Structured logs from `src/lib/log.ts`: job started/finished/failed/skipped, LLM usage with cost and tokens, feed and tool failures, wake-from-sleep. Attributes are searchable (`desk.job`, `desk.agent`, `desk.cost_usd`, …). |
+| **Crons** | Each scheduled job checks in to a Sentry Cron monitor (`desk-<job>`), so a job that never ran or keeps failing raises an issue. Daily jobs allow 3 h for catch-up after sleep. |
+| **Replays** | 10% of sessions, 100% of sessions with an error. |
+
+`CHAOS_RATE` (default 0) can make tool calls fail on purpose to exercise error paths.
 
 Edit `src/lib/profile.ts` to change what the agents think you care about, and `src/lib/feeds.ts` to change sources.

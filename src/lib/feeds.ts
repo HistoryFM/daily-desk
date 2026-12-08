@@ -1,3 +1,4 @@
+import { errorAttrs, log } from "./log";
 import { XMLParser } from "fast-xml-parser";
 import { db } from "./db";
 import { decode, fetchText } from "./tools/web";
@@ -74,11 +75,11 @@ export async function fetchAllFeeds() {
           }
         } catch (err) {
           failures.push(feed.name);
-          console.error(`[desk] feed ${feed.name} failed:`, err instanceof Error ? err.message : err);
+          log.warn("feed fetch failed", { "desk.feed": feed.name, ...errorAttrs(err) });
         }
       })(),
     ),
   );
-  console.log(`[desk] fetched feeds: ${added} new articles, ${failures.length} failed`);
+  log.info("feeds fetched", { "desk.articles_added": added, "desk.feeds_failed": failures.length, "desk.feeds_failed_names": failures.join(",") || undefined });
   return { added, failures };
 }

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { config } from "../config";
+import { RecoverableError } from "../errors";
 import { deskTool } from "../llm";
 
 export async function fetchText(url: string, timeoutMs = 15000): Promise<string> {
@@ -8,7 +9,7 @@ export async function fetchText(url: string, timeoutMs = 15000): Promise<string>
     signal: AbortSignal.timeout(timeoutMs),
     redirect: "follow",
   });
-  if (!res.ok) throw new Error(`GET ${new URL(url).host} failed: HTTP ${res.status}`);
+  if (!res.ok) throw new RecoverableError(`GET ${new URL(url).host} failed: HTTP ${res.status}`);
   return res.text();
 }
 
@@ -82,7 +83,7 @@ export const hnSearch = deskTool(
     const res = await fetch(`https://hn.algolia.com/api/v1/search?tags=story&hitsPerPage=8&query=${encodeURIComponent(query)}${since}`, {
       signal: AbortSignal.timeout(10000),
     });
-    if (!res.ok) throw new Error(`HN search failed: HTTP ${res.status}`);
+    if (!res.ok) throw new RecoverableError(`HN search failed: HTTP ${res.status}`);
     const json = (await res.json()) as { hits: { title: string; url: string; points: number; num_comments: number; objectID: string; created_at: string }[] };
     return json.hits.map((h) => ({
       title: h.title,

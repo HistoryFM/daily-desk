@@ -1,9 +1,11 @@
+import * as Sentry from "@sentry/nextjs";
 import { createUIMessageStreamResponse, isStepCount, streamText, toUIMessageStream } from "ai";
 import { explainerInstructions, explainerTools } from "@/lib/agents/explainer";
 import { historyTools, tutorInstructions } from "@/lib/agents/history";
 import { config } from "@/lib/config";
 import { createConversation, getConversation, saveMessages, toModelMessages, type StoredMessage } from "@/lib/conversations";
 import { assertBudget, BudgetExceededError, model, recordUsage } from "@/lib/llm";
+import { errorAttrs, log } from "@/lib/log";
 import { buildPageContext, type PageFocus } from "@/lib/pageContext";
 
 export const dynamic = "force-dynamic";
@@ -25,7 +27,9 @@ function titleFrom(messages: StoredMessage[]) {
 export async function GET(req: Request) {
   const id = new URL(req.url).searchParams.get("id") ?? "";
   const convo = getConversation(id);
-  if (!convo) return Response.json({ messages: [] }, { status: 404 });
+  // The panel saves a thread id before its first message creates the thread, so an unknown
+  // (well-formed) id is an empty thread, not an error.
+  if (!convo) return UUID.test(id) ? Response.json({ messages: [] }) : Response.json({ messages: [] }, { status: 404 });
   return Response.json({ id: convo.id, agent: convo.agent, title: convo.title, messages: convo.messages });
 }
 
@@ -57,6 +61,10 @@ export async function POST(req: Request) {
   const agent = isTutor ? "history.tutor" : "explainer";
   const modelId = config.modelSmart;
 
+  // Groups every turn of this thread into one agent conversation in Sentry.
+  Sentry.setConversationId(id);
+  Sentry.setTag("desk.agent", agent);
+
   const result = streamText({
     model: model(modelId),
     instructions: isTutor ? tutorInstructions(convo.context) : explainerInstructions(convo.context),
@@ -68,7 +76,9 @@ export async function POST(req: Request) {
       await recordUsage(agent, modelId, { usage, steps } as never);
     },
     onError: ({ error }) => {
-      console.error(`[desk] ${agent} chat failed:`, error);
+      // Mid-stream failures never reach onRequestError (the response already started).
+      Sentry.captureException(error, { tags: { "desk.agent": agent } });
+      log.error("chat stream failed", { "desk.agent": agent, "gen_ai.conversation.id": id, ...errorAttrs(error) });
     },
   });
 

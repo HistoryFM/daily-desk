@@ -1,5 +1,6 @@
 "use client";
 import { useChat } from "@ai-sdk/react";
+import * as Sentry from "@sentry/nextjs";
 import { DefaultChatTransport, type UIMessage } from "ai";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
@@ -80,6 +81,9 @@ export function Chat({ id, agent, initial, autoAsk }: { id: string; agent: strin
   const { messages, sendMessage, status, error, stop } = useChat({ id, messages: initial, transport });
   const [input, setInput] = useState("");
   const asked = useRef(false);
+  useEffect(() => {
+    if (error) Sentry.captureException(error, { tags: { "desk.ui": "thread-page", "desk.agent": agent }, contexts: { chat: { id } } });
+  }, [error, agent, id]);
   const bottom = useRef<HTMLDivElement>(null);
 
   useEffect(() => {

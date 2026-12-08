@@ -1,8 +1,11 @@
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
+import * as Sentry from "@sentry/nextjs";
 import { generateText, isStepCount, tool, type ModelMessage, type Tool, type ToolSet } from "ai";
 import { z } from "zod";
 import { config, localDate } from "./config";
 import { db } from "./db";
+import { isRecoverable } from "./errors";
+import { errorAttrs, log } from "./log";
 
 export class BudgetExceededError extends Error {
   constructor(spent: number) {
@@ -101,7 +104,16 @@ export async function recordUsage(agent: string, modelId: string, r: UsageLike) 
     cost,
   );
   const spent = spentToday();
-  if (spent > config.dailyBudgetUsd * 0.8) console.warn(`[desk] LLM spend at $${spent.toFixed(2)} of $${config.dailyBudgetUsd} today`);
+  log.info("llm usage recorded", {
+    "desk.agent": agent,
+    "gen_ai.request.model": modelId,
+    "gen_ai.usage.input_tokens": input,
+    "gen_ai.usage.output_tokens": output,
+    "desk.cost_usd": Number(cost.toFixed(6)),
+    "desk.cost_estimated": !reported,
+    "desk.spent_today_usd": Number(spent.toFixed(4)),
+  });
+  if (spent > config.dailyBudgetUsd * 0.8) log.warn("llm spend near daily budget", { "desk.spent_today_usd": Number(spent.toFixed(4)), "desk.budget_usd": config.dailyBudgetUsd });
   return cost;
 }
 
@@ -109,7 +121,8 @@ export async function recordUsage(agent: string, modelId: string, r: UsageLike) 
 
 /**
  * Wraps a tool so failures are logged and, with probability CHAOS_RATE (default 0),
- * fail on purpose to exercise error paths.
+ * fail on purpose to exercise error paths. Expected failures (a site's 403, a missing page,
+ * a timeout) are warnings the agent works around; anything else is a bug and becomes an issue.
  */
 export function deskTool<S extends z.ZodType, O>(
   name: string,
@@ -125,7 +138,8 @@ export function deskTool<S extends z.ZodType, O>(
         if (config.chaosRate > 0 && Math.random() < config.chaosRate) throw new ChaosError(name);
         return await fn(input);
       } catch (err) {
-        console.error(`[desk] tool ${name} failed:`, err instanceof Error ? err.message : err);
+        const recoverable = isRecoverable(err);
+        (recoverable ? log.warn : log.error)("tool failed", { "gen_ai.tool.name": name, "desk.recoverable": recoverable, ...errorAttrs(err) });
         throw err;
       }
     },
@@ -157,9 +171,12 @@ export async function runAgent(opts: RunOpts) {
       stopWhen: isStepCount(opts.maxSteps ?? 1),
       telemetry: { functionId: opts.agent },
     };
-    const result = opts.messages
-      ? await generateText({ ...common, messages: opts.messages })
-      : await generateText({ ...common, prompt: opts.prompt ?? "" });
+    // Multi-turn agents (reader, student/tutor) pass their thread id so Sentry groups the
+    // turns into one agent conversation.
+    const result = await Sentry.withScope((scope) => {
+      if (opts.conversationId) scope.setConversationId(opts.conversationId);
+      return opts.messages ? generateText({ ...common, messages: opts.messages }) : generateText({ ...common, prompt: opts.prompt ?? "" });
+    });
     await recordUsage(opts.agent, modelId, result as unknown as UsageLike);
     return result;
   }

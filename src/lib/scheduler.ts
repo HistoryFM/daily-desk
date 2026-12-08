@@ -1,7 +1,9 @@
 import * as Sentry from "@sentry/nextjs";
 import { config, localDate } from "./config";
 import { db, kvSet } from "./db";
+import { isRecoverable } from "./errors";
 import { BudgetExceededError, spentToday } from "./llm";
+import { errorAttrs, log } from "./log";
 
 type Schedule = { type: "daily"; at: string } | { type: "every"; minutes: number };
 
@@ -94,13 +96,34 @@ export function runJob(job: Job, trigger: "schedule" | "catch-up" | "manual", sl
   return Sentry.startNewTrace(() =>
     Sentry.startSpan(
       { name: `job ${job.name}`, op: "function.job", forceTransaction: true, attributes: { "desk.job": job.name, "desk.trigger": trigger, "desk.slot": slot } },
-      () => runJobInTrace(job, trigger, slot),
+      () => {
+        // Scheduled and catch-up runs (and manual runs that fill a due daily slot) check in to a
+        // Sentry Cron monitor, so a job that never ran (laptop asleep all day, service down) or
+        // keeps failing shows up in Sentry instead of only on the System page.
+        if (slot.startsWith("manual-")) return runJobInTrace(job, trigger, slot);
+        return Sentry.withMonitor(monitorSlug(job), () => runJobInTrace(job, trigger, slot, true), monitorConfig(job));
+      },
     ),
   );
 }
 
-async function runJobInTrace(job: Job, trigger: "schedule" | "catch-up" | "manual", slot: string) {
+const monitorSlug = (job: Job) => `desk-${job.name.replace(/\./g, "-")}`;
+
+function monitorConfig(job: Job) {
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (job.schedule.type === "daily") {
+    const [h, m] = job.schedule.at.split(":").map(Number);
+    // Catch-up after sleep runs up to 3 hours late by design (see dueSlot).
+    return { schedule: { type: "crontab" as const, value: `${m} ${h} * * *` }, timezone, checkinMargin: 180, maxRuntime: 30, failureIssueThreshold: 2, recoveryThreshold: 1 };
+  }
+  return { schedule: { type: "interval" as const, value: job.schedule.minutes, unit: "minute" as const }, timezone, checkinMargin: 60, maxRuntime: 30, failureIssueThreshold: 2, recoveryThreshold: 1 };
+}
+
+/** With `monitored`, failures are rethrown after recording so the Cron check-in is marked failed. */
+async function runJobInTrace(job: Job, trigger: "schedule" | "catch-up" | "manual", slot: string, monitored = false) {
   if (running.has(job.name)) return { skipped: "already running" };
+  const started = Date.now();
+  const attrs = { "desk.job": job.name, "desk.trigger": trigger, "desk.slot": slot };
   running.add(job.name);
   const runId = Number(db.prepare("INSERT INTO job_runs(job, slot, trigger, status) VALUES (?,?,?, 'running')").run(job.name, slot, trigger).lastInsertRowid);
   const finish = (status: string, detail: unknown) =>
@@ -108,23 +131,26 @@ async function runJobInTrace(job: Job, trigger: "schedule" | "catch-up" | "manua
   try {
     if (job.usesLlm && !config.openrouterKey) {
       finish("skipped", { reason: "OPENROUTER_API_KEY is not set in .env.local" });
+      log.warn("job skipped", { ...attrs, "desk.reason": "no OPENROUTER_API_KEY" });
       return { skipped: "no key" };
     }
     if (job.usesLlm && spentToday() >= config.dailyBudgetUsd) {
       finish("skipped", { reason: "daily budget reached" });
-      console.warn(`[desk] skipped ${job.name}: daily LLM budget reached`);
+      log.warn("job skipped", { ...attrs, "desk.reason": "daily budget reached" });
       return { skipped: "budget" };
     }
-    console.log(`[desk] job ${job.name} starting (${trigger})`);
+    log.info("job started", attrs);
     const result = await job.run();
     finish("ok", result);
-    console.log(`[desk] job ${job.name} ok`);
+    log.info("job finished", { ...attrs, "desk.duration_ms": Date.now() - started, "desk.result": JSON.stringify(result).slice(0, 500) });
     return { ok: true, result };
   } catch (err) {
     finish("error", { message: err instanceof Error ? err.message : String(err) });
     Sentry.getActiveSpan()?.setStatus({ code: 2, message: "internal_error" });
-    if (!(err instanceof BudgetExceededError)) Sentry.captureException(err, { tags: { "desk.job": job.name, "desk.trigger": trigger } });
-    console.error(`[desk] job ${job.name} failed:`, err instanceof BudgetExceededError ? err.message : err);
+    const expected = err instanceof BudgetExceededError;
+    if (!expected) Sentry.captureException(err, { tags: { "desk.job": job.name, "desk.trigger": trigger }, level: isRecoverable(err) ? "warning" : "error" });
+    log.error("job failed", { ...attrs, "desk.duration_ms": Date.now() - started, ...errorAttrs(err) });
+    if (monitored && !expected) throw err;
     return { ok: false, error: String(err) };
   } finally {
     running.delete(job.name);
@@ -141,7 +167,7 @@ export async function tick() {
   if (gap > TICK_MS * 4) {
     const mins = Math.round(gap / 60_000);
     kvSet("last_wake", now.toISOString());
-    console.log(`[desk] woke after ~${mins} min asleep; checking for missed jobs`);
+    log.info("woke from sleep", { "desk.asleep_minutes": mins });
   }
   if (ticking) return;
   ticking = true;
@@ -155,7 +181,8 @@ export async function tick() {
       if (state.lastFinished && now.getTime() - state.lastFinished.getTime() < RETRY_AFTER_MIN * 60_000) continue;
       if (job.after && job.schedule.type === "daily" && !slotState(job.after, due.slot).done) continue;
       const late = now.getTime() - due.scheduledFor.getTime() > 10 * 60_000;
-      await runJob(job, late ? "catch-up" : "schedule", due.slot);
+      // A monitored run rethrows its failure (already recorded) to fail the Cron check-in.
+      await runJob(job, late ? "catch-up" : "schedule", due.slot).catch(() => {});
     }
   } finally {
     ticking = false;
@@ -171,5 +198,5 @@ export function startScheduler() {
   lastTick = Date.now();
   g.__deskScheduler = setInterval(() => void tick(), TICK_MS);
   setTimeout(() => void tick(), 5_000);
-  console.log(`[desk] scheduler started with ${jobs.length} jobs`);
+  log.info("scheduler started", { "desk.jobs": jobs.length });
 }

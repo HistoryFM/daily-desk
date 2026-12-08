@@ -1,3 +1,4 @@
+import { RecoverableError } from "../errors";
 import { z } from "zod";
 import { db } from "../db";
 import { deskTool } from "../llm";
@@ -60,7 +61,7 @@ export const readArticle = deskTool(
   z.object({ id: z.number().int() }),
   async ({ id }) => {
     const a = db.prepare("SELECT * FROM articles WHERE id = ?").get(id) as ArticleRow | undefined;
-    if (!a) throw new Error(`No article with id ${id}`);
+    if (!a) throw new RecoverableError(`No article with id ${id}`);
     const { text } = htmlToText(await fetchText(a.url), 6000);
     return { id, title: a.title, source: a.source, url: a.url, text: text || a.summary };
   },

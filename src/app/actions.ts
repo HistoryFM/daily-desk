@@ -10,7 +10,10 @@ export async function runJobNow(name: string) {
   const job = JOBS.find((j) => j.name === name);
   if (!job) return { message: `Unknown job ${name}` };
   if (isRunning(name)) return { message: "Already running" };
-  void runJob(job, "manual").then(() => revalidatePath("/", "layout"));
+  // Failures are already recorded (job_runs, Sentry); a monitored run rethrows them.
+  void runJob(job, "manual")
+    .catch(() => {})
+    .then(() => revalidatePath("/", "layout"));
   return { message: "Started — refresh in a minute" };
 }
 

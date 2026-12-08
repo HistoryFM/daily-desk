@@ -1,5 +1,6 @@
 "use client";
 import { useChat } from "@ai-sdk/react";
+import * as Sentry from "@sentry/nextjs";
 import { DefaultChatTransport, type UIMessage } from "ai";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
@@ -302,6 +303,10 @@ function ThreadView({
   const { messages, sendMessage, status, error, stop } = useChat({ id: thread.id, messages: initial, transport });
   const [input, setInput] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
+  // useChat surfaces failed requests (429 over budget, 5xx, dropped streams) as state, not throws.
+  useEffect(() => {
+    if (error) Sentry.captureException(error, { tags: { "desk.ui": "ask-panel", "desk.agent": thread.agent }, contexts: { chat: { id: thread.id, page: thread.page } } });
+  }, [error, thread.agent, thread.id, thread.page]);
   const busy = status === "submitted" || status === "streaming";
   const started = messages.length > 0;
   // Before the first message the thread follows whatever page you're on.
